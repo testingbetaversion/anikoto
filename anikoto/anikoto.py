@@ -6,6 +6,7 @@ except ImportError:
 import argparse
 # from pydoc import html
 import sys
+from importlib.metadata import PackageNotFoundError, version as package_version
 from traceback import format_exc
 from langcodes import Language
 import logging
@@ -23,6 +24,10 @@ import time
 import hmac
 from urllib.parse import parse_qs, quote, urljoin, urlsplit, unquote
 import requests as another_request
+if __package__:
+    from .reliable_download import download_hls
+else:
+    from reliable_download import download_hls
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
@@ -47,7 +52,7 @@ class CustomFormatter(logging.Formatter):
         reset_color = self.RESET
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         process_id = os.getpid()
-        log_message = f"{log_color}{timestamp}:{process_id}:{record.levelname}:{record.name}:{reset_color}{log_color}{record.msg}{reset_color}"
+        log_message = f"{log_color}{timestamp}:{process_id}:{record.levelname}:{record.name}:{reset_color}{log_color}{record.getMessage()}{reset_color}"
         return log_message
 
 def configure_logging():
@@ -150,7 +155,7 @@ def filer_segments(manifest, referer, title, number,args):
     )
     
     direct_url = upload.text.strip()
-    logging.info(f"Uploading tmp m3u8: {direct_url}")
+    logging.info("Uploaded temporary m3u8")
     return direct_url
 
 
@@ -285,20 +290,20 @@ def decrypt_source(encoded, key, iv):
 
 def download(url, referer, path, anime, title, number,args):
     anime = clean_name(anime)
-    if not os.path.exists(f"{path}/{anime}"):
-        os.makedirs(f"{path}/{anime}")
-    logging.info(f"Downloading E{number} {title} from {url}")
+    os.makedirs(f"{path}/{anime}", exist_ok=True)
+    logging.info(f"Downloading E{number} {title}")
     if os.path.exists(f"{path}/{anime}/{anime} E{number} {title}.mp4"):
         logging.info(f"File already exists: {path}/{anime}/{anime} E{number} {title}.mp4")
-        return
+        logging.warning("Existing output was not checked against the source; refusing to treat it as complete")
+        return False
 
+    downloader = args.downloader
     if 'vidtub' in url or 'mt.nekostream.site' in url or 'norami.top' in url:
-        args.downloader = 'native'
-        logging.info(f"Switching downloader to Native Download for E{number} {title} due to source URL: {url}")
+        downloader = 'native'
+        logging.info(f"Switching downloader to Native Download for E{number} {title}")
         url = filer_segments(url, referer, title, number,args)
 
     
-    downloader = args.downloader
     if downloader == 'yt-dlp':
         ydl_opts = {
             # 'format': 'bv+ba',  
@@ -311,15 +316,6 @@ def download(url, referer, path, anime, title, number,args):
                     'priority': "u=1, i"
                 },
 
-            'external_downloader': 'aria2c', 
-            'hls_prefer_native': {'m3u8': 'native', 'dash': 'native'},
-            'concurrent_fragment_downloads':10,
-
-            'paths': {
-                'temp': 'temp',  
-                'home': f'{path}/{anime}' 
-            },
-            'outtmpl': f'{anime} E{number} {title}.%(ext)s', 
             'generic':{
                 'impersonate': 'Edge',
             },
@@ -343,13 +339,10 @@ def download(url, referer, path, anime, title, number,args):
             ydl_opts['format_sort'] = [f'res:{args.quality}']
         if args.debug:
             logging.debug(ydl_opts)
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
-        except yt_dlp.utils.DownloadError as e:
-            # let the caller fall through to the next server instead of aborting the episode
-            logging.error(f"Download failed for E{number} {title}: {e}")
-            return False
+        return download_hls(
+            url, ydl_opts, f"{path}/{anime}/{anime} E{number} {title}.mp4",
+            connections=args.connections, adaptive=args.adaptive_concurrency,
+        )
 
     elif downloader == 'ffmpeg':
         headers = (
@@ -381,6 +374,7 @@ def download(url, referer, path, anime, title, number,args):
         if args.debug:
             print(cmd)
         subprocess.run(cmd, check=True)
+        return True
 
     elif downloader == 'N_m3u8DL-RE':
         command = [
@@ -402,7 +396,8 @@ def download(url, referer, path, anime, title, number,args):
     ]
         if args.debug:
             print(command)
-        subprocess.run(command)
+        subprocess.run(command, check=True)
+        return True
 
     elif downloader == 'native':
 
@@ -439,35 +434,39 @@ def download(url, referer, path, anime, title, number,args):
                         
                 except another_request.exceptions.RequestException as e:
                     print(f"Error downloading segment {index}: {e}")
+                    return False
+        return True
          
 
         
 def subtitles(response, session, args, anime, number, title):
     anime = clean_name(anime)
-    if "tracks" in response:
+    if isinstance(response, dict) and isinstance(response.get('tracks'), list):
         for track in response['tracks']:
             try:
+                if not isinstance(track, dict):
+                    continue
                 logging.info(f"Track Found: {track.get('label')} ({track.get('kind')})")
-                if args.subtitle_lang.lower() in track.get('label').lower():
-                    logging.info(f"Track: {track.get('label')} ({track.get('kind')})")
-                    if track.get('file'):
-                        logging.info(f"Track URL: {track.get('file')}")
-                        label = track["label"]
-                        language_name = label.split()[0]
-                        code = Language.find(language_name).language
-                        if not os.path.exists(f"{args.path}/{anime}/{anime} E{number} {title}.{code}.vtt"):
-                            logging.info(f"Downloading subtitles for E{number} {title} {track.get('label')}")
-                            s_r = session.get(track.get('file'),headers={
-                                "referer": "https://megaplay.buzz/",
-                            })
-                            if s_r.status_code == 200:
-                                logging.info(f"{args.path}/{anime}/{anime} E{number} {title}.{code}.vtt")
-                                if not os.path.exists(f"{args.path}/{anime}/"):
-                                    os.makedirs(f"{args.path}/{anime}/")
-                                with open(f"{args.path}/{anime}/{anime} E{number} {title}.{code}.vtt", 'wb') as f:
-                                    f.write(s_r.content)
-            except:
-                logging.info(format_exc())       
+                label = track.get('label')
+                kind = track.get('kind')
+                if (not isinstance(label, str) or not label.strip()
+                        or not isinstance(track.get('file'), str) or not track['file']
+                        or kind not in ('captions', 'subtitles')
+                        or args.subtitle_lang.lower() not in label.lower()):
+                    continue
+                logging.info(f"Track: {label} ({kind})")
+                language_name = label.split()[0]
+                code = Language.find(language_name).language
+                output = f"{args.path}/{anime}/{anime} E{number} {title}.{code}.vtt"
+                if not os.path.exists(output):
+                    logging.info(f"Downloading subtitles for E{number} {title} {label}")
+                    s_r = session.get(track['file'], headers={"referer": "https://megaplay.buzz/"})
+                    if s_r.status_code == 200:
+                        os.makedirs(f"{args.path}/{anime}/", exist_ok=True)
+                        with open(output, 'wb') as f:
+                            f.write(s_r.content)
+            except Exception as exc:
+                logging.warning("Could not save subtitle track: %s", type(exc).__name__)
                     
             # else:
             #     logging.warning(f"Track Request Error{s_r.text}")
@@ -491,7 +490,10 @@ def main():
             episode_ = [value]
         return episode_
     
-    version = "3.5.1"
+    try:
+        version = package_version("anikoto")
+    except PackageNotFoundError:
+        version = "uninstalled source checkout"
     session = requests.Session()
     # session.verify = False
     session.headers.update({
@@ -505,6 +507,9 @@ def main():
     parser.add_argument("--quality","-q", choices=['2160','1440',"1080", "720", "480",'360'],default="1080", help="Choose a Quality")
     parser.add_argument("--audio", "-a", choices=['sub', 'dub'], default='dub', help="Download Audio")
     parser.add_argument("--downloader", "-d", choices=['yt-dlp', 'N_m3u8DL-RE', 'ffmpeg'], default='yt-dlp', help="Downloader")
+    parser.add_argument("--connections", type=int, default=4, help="Maximum HLS fragment connections (default: 4)")
+    parser.add_argument("--no-adaptive-concurrency", dest="adaptive_concurrency", action="store_false",
+                        help="Do not retry failed HLS downloads with fewer connections")
     parser.add_argument("--subtitles", "-ss", action="store_true",default=True, help="Download Subs")
     parser.add_argument("--list", action="store_true",default=False, help="List Episodes")
     parser.add_argument("--last", action="store_true",default=False, help="Only Download Last Episode")
@@ -517,6 +522,8 @@ def main():
 
 
     args = parser.parse_args()
+    if args.connections < 1:
+        parser.error("--connections must be at least 1")
     if args.debug:
         logging.info("Selected Args"+str(args))
     r = session.get(args.url)
@@ -599,6 +606,7 @@ def main():
             print(f"{data['number']}: {data['title']}")
 
 
+    completed_episodes = set()
     for data in episode_data: 
         try:
             number = data['number']
@@ -711,7 +719,8 @@ def main():
                                 subtitles(r.json(), session, args, anime, number, title)
                             
                                 if data['type'].lower() == args.audio.lower():
-                                    download(m3u8_url, "https://megaplay.buzz/", args.path, anime, title, number, args, )
+                                    if download(m3u8_url, "https://megaplay.buzz/", args.path, anime, title, number, args):
+                                        completed_episodes.add(number)
                                 else:
                                     if args.debug:
                                         print(f"Skipping download for E{number} {title} as the audio type {data['type']} does not match the requested audio type {args.audio}")
@@ -743,7 +752,8 @@ def main():
                                 manifest = res.json()['sources']['file']
 
                                 if sub_type.lower() == args.audio.lower():
-                                    download(manifest, "https://vidtube.site/", args.path, anime, title, number, args, )
+                                    if download(manifest, "https://vidtube.site/", args.path, anime, title, number, args):
+                                        completed_episodes.add(number)
                                 else:
                                     if args.debug:
                                         print(f"Skipping download for E{number} {title} as the audio type {sub_type} does not match the requested audio type {args.audio}")
@@ -769,7 +779,8 @@ def main():
                             subtitles(response.json()['data'], session, args, anime, number, title)
 
                             if type_.lower() == args.audio.lower():
-                                    download(response.json()['data']['sources'][0]['url'],domain, args.path, anime, title, number, args, )
+                                    if download(response.json()['data']['sources'][0]['url'], domain, args.path, anime, title, number, args):
+                                        completed_episodes.add(number)
                             else:
                                 if args.debug:
                                     print(f"Skipping download for E{number} {title} as the audio type {type_} does not match the requested audio type {args.audio}")
@@ -809,7 +820,8 @@ def main():
                                 if "#" in url:
                                     url = base64.b64decode(url.split("#")[1]).decode('utf-8')
                                     # download(url, f"{domain}/", args.path,anime, data['title'], number, args,)
-                                    download(url, f"https://kwik.cx2.mewcdn.online", args.path,anime, data['title'], number, args,)
+                                    if download(url, f"https://kwik.cx2.mewcdn.online", args.path, anime, data['title'], number, args):
+                                        completed_episodes.add(number)
                 
 
                     
@@ -818,9 +830,15 @@ def main():
             if args.debug:
                 print(format_exc())
 
+    if not episode_data or any(data['number'] not in completed_episodes for data in episode_data):
+        logging.error("One or more requested episodes did not complete")
+        return 1
+    return 0
+
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except Exception as e:
         logging.error(f"An error occurred: {e}")
         logging.debug(format_exc())
+        sys.exit(1)
