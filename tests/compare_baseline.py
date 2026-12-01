@@ -1,7 +1,7 @@
-"""Reproduce missing-fragment behavior on CLI, HEAD wrapper, and candidate.
+"""Reproduce missing-fragment behavior on CLI, base wrapper, and candidate.
 
-Run from a checkout with ``python3 tests/compare_baseline.py``.  The HEAD
-version is loaded read-only with ``git show``; no live provider is contacted.
+Run from a checkout with ``python3 tests/compare_baseline.py``. The upstream
+base version is loaded read-only with ``git show``; no live provider is contacted.
 """
 
 from argparse import Namespace
@@ -21,6 +21,8 @@ import types
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tests.test_reliable_download import FixtureHandler, make_fixture, video_hashes
 from anikoto.reliable_download import download_hls
+
+BASE_COMMIT = "feecd909f79eab69ff4fd1ac49cc92160e1e9fe6"
 
 
 def describe(path):
@@ -50,10 +52,10 @@ def main():
             ], capture_output=True, text=True, timeout=60)
 
             source = subprocess.run(
-                ["git", "show", "HEAD:anikoto/anikoto.py"], cwd=repo,
+                ["git", "show", f"{BASE_COMMIT}:anikoto/anikoto.py"], cwd=repo,
                 capture_output=True, text=True, check=True).stdout
-            old = types.ModuleType("anikoto_at_head")
-            exec(compile(source, "anikoto_at_head.py", "exec"), old.__dict__)
+            old = types.ModuleType("anikoto_at_base")
+            exec(compile(source, "anikoto_at_base.py", "exec"), old.__dict__)
             old_dir = root / "old"
             old_dir.mkdir()
             args = Namespace(downloader="yt-dlp", debug=False, quality=None)
@@ -75,7 +77,7 @@ def main():
             print(json.dumps({
                 "expected_frames": expected,
                 "cli": {"exit": cli.returncode, **describe(cli_path)},
-                "head_wrapper": {"return": old_result, **describe(old_path)},
+                "base_wrapper": {"return": old_result, **describe(old_path)},
                 "candidate": {"return": candidate_result, **describe(candidate_path)},
             }, indent=2))
         finally:
