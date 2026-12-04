@@ -10,6 +10,8 @@ anikoto/__pycache__/anikoto.cpython-313.pyc
 .github/.DS_Store
 /dist
 /__pycache__
+**/__pycache__/
+/build/
 pyproject.toml
 pyproject.toml
 .github/.DS_Store

@@ -49,6 +49,20 @@ anikoto "https://anikoto.tv/watch/bottom-tier-character-tomozaki-2nd-stage-0et8i
 Default Audio is Dub 
 Subs for sub/dub will be downloaded by default
 
+## HLS download reliability
+
+The yt-dlp downloader uses four fragment connections by default. Use
+`--connections N` to set a different starting count. If a download fails, it
+retries from fresh temporary state with fewer connections unless
+`--no-adaptive-concurrency` is set. Missing fragments cause failure instead of
+being silently skipped. An MP4 is published only after a full media decode
+check. Existing output files are preserved and reported as unverified; move
+one aside yourself before requesting a fresh download. An interrupted run
+retains its `.anikoto-*` work directory for inspection.
+
+See [download integrity investigation](docs/download-integrity.md) for the
+local fixture, benchmark, and verification results.
+
 ## help
 
 ```cmd
